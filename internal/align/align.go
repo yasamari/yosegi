@@ -110,9 +110,22 @@ type Segment struct {
 	AnchorKind    AnchorKind `json:"anchor_kind,omitempty"`
 }
 
+// TargetChapter supplies structural chapter markers extracted from a local recording's .chapter.txt
+// so alignment stays accurate even when the target broadcast has zero/sparse comments.
+type TargetChapter struct {
+	ChapterPath  string    `json:"chapter_path,omitempty"`
+	PartStarts   []float64 `json:"part_starts,omitempty"`
+	Song90Starts []float64 `json:"song90_starts,omitempty"`
+}
+
+// Options carries optional auxiliary signals for alignment.
+type Options struct {
+	TargetChapter *TargetChapter
+}
+
 // Report captures diagnostics of how a source broadcast was aligned to the target broadcast.
 type Report struct {
-	Method        string           `json:"method"` // "template", "xcorr", "simple", "disabled"
+	Method        string           `json:"method"` // "template", "chapter", "xcorr", "simple", "disabled", or "relay:<method>"
 	TargetAnchors []DetectedAnchor `json:"target_anchors,omitempty"`
 	SourceAnchors []DetectedAnchor `json:"source_anchors,omitempty"`
 	MatchedPairs  []AnchorPair     `json:"matched_pairs,omitempty"`
@@ -125,6 +138,8 @@ const (
 	// People typically type "B" 1-5 seconds after B-part starts; switching segments 5s before
 	// the anchor ensures the opening seconds of B-part also receive B-part's shift.
 	segmentLeadInSec = 5.0
+	// Average human typing latency after a visual cut/chapter boundary when posting "A"/"B"/"OP"/"ED".
+	chapterReactionLagSec = 2.5
 	// Minimum spacing between adjacent piecewise segments to avoid over-segmentation.
 	minSegmentSpacingSec = 60.0
 	// Target broadcasts with fewer comments than this may allow single-hit template anchors
@@ -141,6 +156,19 @@ func AlignComments(
 	sourceStartUnix int64,
 	durationSec int64,
 	cfg config.AlignConfig,
+) ([]jikkyo.Chat, Report) {
+	return AlignCommentsWithOptions(targetChats, targetStartUnix, sourceChats, sourceStartUnix, durationSec, cfg, Options{})
+}
+
+// AlignCommentsWithOptions aligns sourceChats onto targetChats, optionally leveraging local recording chapters.
+func AlignCommentsWithOptions(
+	targetChats []jikkyo.Chat,
+	targetStartUnix int64,
+	sourceChats []jikkyo.Chat,
+	sourceStartUnix int64,
+	durationSec int64,
+	cfg config.AlignConfig,
+	opts Options,
 ) ([]jikkyo.Chat, Report) {
 	baseDeltaSec := float64(targetStartUnix - sourceStartUnix)
 	if durationSec <= 0 {
@@ -169,6 +197,26 @@ func AlignComments(
 		sourceAnchors, len(sourceChats),
 		cfg,
 	)
+
+	// If local chapter markers are available, match strong source anchors against them.
+	// Use chapter alignment when target template matching found no pairs, or when target comments
+	// are sparse and chapter matching yields strictly more multi-part anchor pairs.
+	if opts.TargetChapter != nil {
+		chapPairs := matchChapterAnchors(opts.TargetChapter, sourceAnchors, float64(durationSec), cfg)
+		useChapter := len(chapPairs) > 0 && (len(pairs) == 0 || (len(targetChats) < sparseCommentThreshold && len(chapPairs) > len(pairs)))
+		if useChapter {
+			segments := buildSegments(chapPairs, float64(durationSec))
+			aligned, clipped := applySegments(sourceChats, targetStartUnix, sourceStartUnix, segments, cfg.ClipOverlapCM)
+			return aligned, Report{
+				Method:        "chapter",
+				TargetAnchors: targetAnchors,
+				SourceAnchors: sourceAnchors,
+				MatchedPairs:  chapPairs,
+				Segments:      segments,
+				ClippedCount:  clipped,
+			}
+		}
+	}
 
 	if len(pairs) > 0 {
 		segments := buildSegments(pairs, float64(durationSec))
@@ -398,6 +446,208 @@ func matchAnchors(
 
 func pairScore(p AnchorPair, prioMap map[AnchorKind]int) float64 {
 	return float64(prioMap[p.Kind])*100.0 + float64(min(p.TargetCount, p.SourceCount))*10.0 + float64(p.TargetCount+p.SourceCount)
+}
+
+// matchChapterAnchors pairs strong source template anchors with structural boundaries
+// from a local recording's .chapter.txt (PartStarts for start/A/B/C and Song90Starts for OP/ED).
+func matchChapterAnchors(chap *TargetChapter, sourceAnchors []DetectedAnchor, durationSec float64, cfg config.AlignConfig) []AnchorPair {
+	if chap == nil || (len(chap.PartStarts) == 0 && len(chap.Song90Starts) == 0) {
+		return nil
+	}
+	minCluster := max(cfg.MinClusterComments, 2)
+	maxShift := float64(cfg.MaxShiftSeconds)
+	maxPartDelta := float64(cfg.MaxPartDeltaSeconds)
+
+	prioMap := make(map[AnchorKind]int, len(anchorSpecs))
+	specMap := make(map[AnchorKind]anchorSpec, len(anchorSpecs))
+	for _, sp := range anchorSpecs {
+		prioMap[sp.kind] = sp.priority
+		specMap[sp.kind] = sp
+	}
+
+	var partSources []DetectedAnchor
+	var songSources []DetectedAnchor
+	hasEarlyStart := false
+	for _, a := range sourceAnchors {
+		isStrong := a.ClusterCnt >= minCluster
+		// "A"/"B"/"C" are strict exact-match templates; a unique single occurrence on the source
+		// broadcast is still a reliable part marker when verified against real chapter boundaries.
+		isUniquePartMarker := (a.Kind == AnchorA || a.Kind == AnchorB || a.Kind == AnchorC) && a.TotalCnt == 1 && a.ClusterCnt == 1
+		if !isStrong && !isUniquePartMarker {
+			continue
+		}
+		switch a.Kind {
+		case AnchorStart:
+			hasEarlyStart = true
+			partSources = append(partSources, a)
+		case AnchorA, AnchorB, AnchorC:
+			partSources = append(partSources, a)
+		case AnchorOP, AnchorED:
+			songSources = append(songSources, a)
+		}
+	}
+
+	sort.Slice(partSources, func(i, j int) bool {
+		return partSources[i].RelSec < partSources[j].RelSec
+	})
+
+	// Search monotonic assignments from partSources -> chap.PartStarts maximizing
+	// (matched count, total priority, -delta jumps, -total |delta|).
+	var bestPartPairs []AnchorPair
+	bestScore := -1e18
+
+	var dfs func(si, pi int, cur []AnchorPair)
+	dfs = func(si, pi int, cur []AnchorPair) {
+		if si == len(partSources) {
+			if len(cur) == 0 {
+				return
+			}
+			sc := scoreChapterAssignment(cur, prioMap)
+			if sc > bestScore {
+				bestScore = sc
+				bestPartPairs = append([]AnchorPair(nil), cur...)
+			}
+			return
+		}
+
+		// Option 1: skip this source anchor
+		dfs(si+1, pi, cur)
+
+		// Option 2: match partSources[si] to chap.PartStarts[j] for j >= pi
+		src := partSources[si]
+		sp := specMap[src.Kind]
+		for j := pi; j < len(chap.PartStarts); j++ {
+			targetPart := chap.PartStarts[j]
+
+			// "start" only maps to the very first main-content chapter (avant / show start).
+			if src.Kind == AnchorStart && j != 0 {
+				continue
+			}
+			// If an avant ("start") exists well before "A", don't map "A" onto PartStarts[0].
+			if src.Kind == AnchorA && j == 0 && hasEarlyStart && src.RelSec > 30.0 {
+				continue
+			}
+			if targetPart < sp.minFrac*durationSec-30.0 || targetPart > sp.maxFrac*durationSec+30.0 {
+				continue
+			}
+
+			expectedTargetComment := targetPart + chapterReactionLagSec
+			delta := expectedTargetComment - src.RelSec
+			if math.Abs(delta) > maxShift {
+				continue
+			}
+			if len(cur) > 0 {
+				prev := cur[len(cur)-1]
+				if math.Abs(delta-prev.DeltaSec) > maxPartDelta {
+					continue
+				}
+			}
+
+			next := append(cur, AnchorPair{
+				Kind:        src.Kind,
+				TargetSec:   expectedTargetComment,
+				SourceSec:   src.RelSec,
+				DeltaSec:    delta,
+				TargetCount: 1,
+				SourceCount: src.ClusterCnt,
+			})
+			dfs(si+1, j+1, next)
+		}
+	}
+	dfs(0, 0, nil)
+
+	// Also match OP / ED anchors against 90-second song chapters (e.g. A90Sec, C90Sec).
+	var combined []AnchorPair
+	combined = append(combined, bestPartPairs...)
+	for _, src := range songSources {
+		sp := specMap[src.Kind]
+		bestDelta := math.MaxFloat64
+		var bestPair AnchorPair
+		found := false
+		for _, songStart := range chap.Song90Starts {
+			if songStart < sp.minFrac*durationSec-30.0 || songStart > sp.maxFrac*durationSec+30.0 {
+				continue
+			}
+			expectedTargetComment := songStart + chapterReactionLagSec
+			delta := expectedTargetComment - src.RelSec
+			if math.Abs(delta) > maxShift {
+				continue
+			}
+			// Prefer a song match consistent with already-matched part deltas if any.
+			penalty := math.Abs(delta)
+			if len(bestPartPairs) > 0 {
+				minDiff := math.MaxFloat64
+				for _, pp := range bestPartPairs {
+					if d := math.Abs(delta - pp.DeltaSec); d < minDiff {
+						minDiff = d
+					}
+				}
+				if minDiff > maxPartDelta {
+					continue
+				}
+				penalty = minDiff*2.0 + math.Abs(delta)*0.1
+			}
+			if penalty < bestDelta {
+				bestDelta = penalty
+				bestPair = AnchorPair{
+					Kind:        src.Kind,
+					TargetSec:   expectedTargetComment,
+					SourceSec:   src.RelSec,
+					DeltaSec:    delta,
+					TargetCount: 1,
+					SourceCount: src.ClusterCnt,
+				}
+				found = true
+			}
+		}
+		if found {
+			combined = append(combined, bestPair)
+		}
+	}
+
+	if len(combined) == 0 {
+		return nil
+	}
+
+	sort.Slice(combined, func(i, j int) bool {
+		return combined[i].SourceSec < combined[j].SourceSec
+	})
+
+	// Deduplicate closely spaced anchors and verify monotonic order / bounded jumps.
+	var selected []AnchorPair
+	for _, c := range combined {
+		if len(selected) == 0 {
+			selected = append(selected, c)
+			continue
+		}
+		prev := selected[len(selected)-1]
+		if c.SourceSec-prev.SourceSec < minSegmentSpacingSec {
+			if pairScore(c, prioMap) > pairScore(prev, prioMap) {
+				selected[len(selected)-1] = c
+			}
+			continue
+		}
+		if c.TargetSec <= prev.TargetSec {
+			continue
+		}
+		if math.Abs(c.DeltaSec-prev.DeltaSec) > maxPartDelta {
+			continue
+		}
+		selected = append(selected, c)
+	}
+	return selected
+}
+
+func scoreChapterAssignment(pairs []AnchorPair, prioMap map[AnchorKind]int) float64 {
+	var score float64
+	for i, p := range pairs {
+		score += 1000.0 + float64(prioMap[p.Kind])*50.0 + float64(p.SourceCount)*2.0
+		score -= math.Abs(p.DeltaSec) * 0.2
+		if i > 0 {
+			score -= math.Abs(p.DeltaSec-pairs[i-1].DeltaSec) * 1.5
+		}
+	}
+	return score
 }
 
 func buildSegments(pairs []AnchorPair, durationSec float64) []Segment {

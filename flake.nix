@@ -67,9 +67,13 @@
                 services.yosegi = {
                   enable = true;
                   listenAddress = "127.0.0.1:18080";
+                  extraGroups = [ "dtv" ];
                   settings = {
                     merge = {
                       broadcast_scope = "include_first_run";
+                    };
+                    recording = {
+                      dirs = [ "/mnt/tv-record-transcode" ];
                     };
                   };
                 };

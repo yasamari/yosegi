@@ -13,6 +13,7 @@ import (
 	"github.com/yasamari/yosegi/internal/align"
 	"github.com/yasamari/yosegi/internal/config"
 	"github.com/yasamari/yosegi/internal/jikkyo"
+	"github.com/yasamari/yosegi/internal/recording"
 	"github.com/yasamari/yosegi/internal/syobocal"
 )
 
@@ -37,15 +38,16 @@ type SourceReport struct {
 
 // ProgramReport records merge diagnostics for one matched target program.
 type ProgramReport struct {
-	PID       int            `json:"pid"`
-	TID       int            `json:"tid"`
-	ChID      int            `json:"ch_id"`
-	Count     string         `json:"count"`
-	SubTitle  string         `json:"subtitle,omitempty"`
-	StartTime string         `json:"start_time"`
-	EndTime   string         `json:"end_time"`
-	IsRerun   bool           `json:"is_rerun"`
-	Sources   []SourceReport `json:"sources"`
+	PID       int                  `json:"pid"`
+	TID       int                  `json:"tid"`
+	ChID      int                  `json:"ch_id"`
+	Count     string               `json:"count"`
+	SubTitle  string               `json:"subtitle,omitempty"`
+	StartTime string               `json:"start_time"`
+	EndTime   string               `json:"end_time"`
+	IsRerun   bool                 `json:"is_rerun"`
+	Chapter   *align.TargetChapter `json:"chapter,omitempty"`
+	Sources   []SourceReport       `json:"sources"`
 }
 
 // MergeReport summarizes a full merge operation.
@@ -73,6 +75,7 @@ type Merger struct {
 	jikkyo   *jikkyo.Client
 	syobocal *syobocal.Client
 	mapper   *syobocal.ChannelMapper
+	recIndex *recording.Index
 	logger   *slog.Logger
 	nowFunc  func() time.Time
 }
@@ -89,6 +92,12 @@ func New(cfg config.Config, jk *jikkyo.Client, sc *syobocal.Client, mapper *syob
 		logger:   logger,
 		nowFunc:  time.Now,
 	}
+}
+
+// SetRecordingIndex attaches a local recording chapter index used as an alignment reference
+// when target broadcasts have sparse or zero comments.
+func (m *Merger) SetRecordingIndex(idx *recording.Index) {
+	m.recIndex = idx
 }
 
 // Merge fetches comments for jkID in [startUnix, endUnix] and merges aligned comments
@@ -209,6 +218,19 @@ func (m *Merger) Merge(ctx context.Context, jkID string, startUnix, endUnix int6
 		targetSlice := sliceByTimeRange(baseChats, tp.StartTime.Unix()-15, tp.EndTime.Unix()+15)
 		durationSec := int64(tp.Duration().Seconds())
 
+		// Look up local recording chapter markers if configured
+		var targetChapter *align.TargetChapter
+		if m.recIndex != nil && m.recIndex.Enabled() {
+			if tl, ok := m.recIndex.FindChapter(jkID, startUnix, endUnix, tp.StartTime.Unix()); ok {
+				targetChapter = &align.TargetChapter{
+					ChapterPath:  tl.ChapterPath,
+					PartStarts:   tl.PartStarts,
+					Song90Starts: tl.Song90Starts,
+				}
+				progReport.Chapter = targetChapter
+			}
+		}
+
 		// Fetch all candidate broadcasts in parallel
 		type fetchOutcome struct {
 			idx      int
@@ -242,6 +264,21 @@ func (m *Merger) Merge(ctx context.Context, jkID string, startUnix, endUnix int6
 		}
 		srcWG.Wait()
 
+		// Same-channel relay fallback: if target has very few comments and no local chapter,
+		// use the richest fetched broadcast from the *same* channel (e.g. first-run of BS NTV)
+		// as a proxy timing reference for aligning other channels (e.g. TOKYO MX).
+		var relayOutcome *fetchOutcome
+		if targetChapter == nil && len(targetSlice) < 100 {
+			for i := range outcomes {
+				o := &outcomes[i]
+				if o.err == nil && o.cand.jkID == jkID && len(o.chats) > len(targetSlice) {
+					if relayOutcome == nil || len(o.chats) > len(relayOutcome.chats) {
+						relayOutcome = o
+					}
+				}
+			}
+		}
+
 		for _, out := range outcomes {
 			sr := SourceReport{
 				PID:          out.cand.prog.PID,
@@ -264,14 +301,40 @@ func (m *Merger) Merge(ctx context.Context, jkID string, startUnix, endUnix int6
 				continue
 			}
 
-			aligned, alignRep := align.AlignComments(
+			aligned, alignRep := align.AlignCommentsWithOptions(
 				targetSlice,
 				tp.StartTime.Unix(),
 				out.chats,
 				out.cand.prog.StartTime.Unix(),
 				durationSec,
 				m.cfg.Align,
+				align.Options{TargetChapter: targetChapter},
 			)
+
+			// If direct alignment fell back to "simple" and a richer same-channel relay broadcast
+			// exists, align this different-channel source against the same-channel relay and shift
+			// onto target's timeline.
+			if alignRep.Method == "simple" && relayOutcome != nil && out.cand.jkID != jkID {
+				relayAligned, relayRep := align.AlignComments(
+					relayOutcome.chats,
+					relayOutcome.cand.prog.StartTime.Unix(),
+					out.chats,
+					out.cand.prog.StartTime.Unix(),
+					durationSec,
+					m.cfg.Align,
+				)
+				if relayRep.Method != "simple" && relayRep.Method != "disabled" {
+					relayToTargetDeltaMicros := (tp.StartTime.Unix() - relayOutcome.cand.prog.StartTime.Unix()) * 1_000_000
+					shifted := make([]jikkyo.Chat, len(relayAligned))
+					for i, c := range relayAligned {
+						shifted[i] = c.Shifted(relayToTargetDeltaMicros)
+					}
+					relayRep.Method = "relay:" + relayRep.Method
+					aligned = shifted
+					alignRep = relayRep
+				}
+			}
+
 			sr.AlignReport = alignRep
 
 			// Keep only comments that land inside the requested [startUnix, endUnix] window

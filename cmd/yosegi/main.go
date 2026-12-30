@@ -16,6 +16,7 @@ import (
 	"github.com/yasamari/yosegi/internal/config"
 	"github.com/yasamari/yosegi/internal/jikkyo"
 	"github.com/yasamari/yosegi/internal/merger"
+	"github.com/yasamari/yosegi/internal/recording"
 	"github.com/yasamari/yosegi/internal/server"
 	"github.com/yasamari/yosegi/internal/syobocal"
 )
@@ -55,6 +56,9 @@ func main() {
 	scClient := syobocal.NewClient(cfg.Syobocal, cfg.Cache, store)
 	mapper := syobocal.NewChannelMapper(cfg.Syobocal.ChannelMapOverrides)
 	m := merger.New(cfg, jkClient, scClient, mapper, logger)
+	if len(cfg.Recording.Dirs) > 0 {
+		m.SetRecordingIndex(recording.NewIndex(cfg.Recording.Dirs, cfg.Recording.RescanInterval.Duration))
+	}
 	srv := server.New(cfg, m, logger)
 
 	httpServer := &http.Server{

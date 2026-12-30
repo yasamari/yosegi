@@ -23,6 +23,12 @@ request_timeout = "6s"
 # [syobocal.channel_map_overrides]
 # jk9 = [19]
 
+[recording]
+# Optional directories containing EDCB .program.txt and Amatsukaze .chapter.txt files
+# Used to align source comments accurately even when the target broadcast has zero comments.
+dirs = []
+rescan_interval = "60s"
+
 [cache]
 path = "./cache/yosegi.bolt"
 max_size_mb = 512

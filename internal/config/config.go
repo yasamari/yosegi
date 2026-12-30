@@ -27,12 +27,18 @@ func (d Duration) MarshalText() ([]byte, error) {
 }
 
 type Config struct {
-	Server   ServerConfig   `toml:"server"`
-	Upstream UpstreamConfig `toml:"upstream"`
-	Syobocal SyobocalConfig `toml:"syobocal"`
-	Cache    CacheConfig    `toml:"cache"`
-	Merge    MergeConfig    `toml:"merge"`
-	Align    AlignConfig    `toml:"align"`
+	Server    ServerConfig    `toml:"server"`
+	Upstream  UpstreamConfig  `toml:"upstream"`
+	Syobocal  SyobocalConfig  `toml:"syobocal"`
+	Recording RecordingConfig `toml:"recording"`
+	Cache     CacheConfig     `toml:"cache"`
+	Merge     MergeConfig     `toml:"merge"`
+	Align     AlignConfig     `toml:"align"`
+}
+
+type RecordingConfig struct {
+	Dirs           []string `toml:"dirs"`
+	RescanInterval Duration `toml:"rescan_interval"`
 }
 
 type ServerConfig struct {
@@ -112,6 +118,10 @@ func Default() Config {
 			UserAgent:           "yosegi/0.1 (+https://github.com/yasamari/yosegi)",
 			RequestTimeout:      Duration{6 * time.Second},
 			ChannelMapOverrides: map[string][]int{},
+		},
+		Recording: RecordingConfig{
+			Dirs:           nil,
+			RescanInterval: Duration{60 * time.Second},
 		},
 		Cache: CacheConfig{
 			Path:                 "./cache/yosegi.bolt",

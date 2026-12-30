@@ -134,3 +134,53 @@ func TestAlignXCorrFallback(t *testing.T) {
 		t.Fatalf("expected lag ~+20s, got %+v", rep.Segments)
 	}
 }
+
+func TestAlignChapterBasedWithZeroTargetComments(t *testing.T) {
+	cfg := config.Default().Align
+	targetStart := int64(1775746800) // e.g. BS NTV 2026-04-10 00:00
+	sourceStart := int64(1775656800) // e.g. MX 2026-04-09 23:00
+
+	// Target has 0 comments, only chapter timeline (15s head CM, A at 128s, B at 897s, ED at 1460s)
+	chap := &TargetChapter{
+		PartStarts:   []float64{15.1, 128.1, 897.1},
+		Song90Starts: []float64{1460.0},
+	}
+
+	// Source (MX rerun with shorter CMs): start=4s, A=92s, B=826s
+	var source []jikkyo.Chat
+	for i := range 4 {
+		source = append(source,
+			makeChat(sourceStart, 4.0+float64(i)*0.5, "はじまた"),
+			makeChat(sourceStart, 92.0+float64(i)*0.5, "A"),
+			makeChat(sourceStart, 826.0+float64(i)*0.5, "B"),
+		)
+	}
+	source = append(source,
+		makeChat(sourceStart, 300.0, "A_REACT"),
+		makeChat(sourceStart, 1000.0, "B_REACT"),
+	)
+
+	aligned, rep := AlignCommentsWithOptions(nil, targetStart, source, sourceStart, 1800, cfg, Options{
+		TargetChapter: chap,
+	})
+	if rep.Method != "chapter" {
+		t.Fatalf("expected chapter method, got %s", rep.Method)
+	}
+	if len(rep.MatchedPairs) != 3 {
+		t.Fatalf("expected 3 matched chapter pairs (start, A, B), got %+v", rep.MatchedPairs)
+	}
+
+	byText := make(map[string]float64)
+	for _, c := range aligned {
+		ts, _ := c.TimestampMicros()
+		byText[c.Content] = float64(ts)/1e6 - float64(targetStart)
+	}
+	// A shift ~= (128.1 + 2.5) - 92.75 ~= +37.8s => A_REACT near 338s
+	if math.Abs(byText["A_REACT"]-338.0) > 3.0 {
+		t.Fatalf("expected A_REACT near 338s, got %.2f", byText["A_REACT"])
+	}
+	// B shift ~= (897.1 + 2.5) - 826.75 ~= +72.8s => B_REACT near 1073s
+	if math.Abs(byText["B_REACT"]-1073.0) > 3.0 {
+		t.Fatalf("expected B_REACT near 1073s, got %.2f", byText["B_REACT"])
+	}
+}

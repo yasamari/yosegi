@@ -17,6 +17,7 @@ let
     cfg.settings;
 
   configFile = format.generate "yosegi.toml" mergedSettings;
+  recordingDirs = lib.attrByPath [ "recording" "dirs" ] [ ] cfg.settings;
 in
 {
   options.services.yosegi = {
@@ -40,6 +41,13 @@ in
       type = lib.types.bool;
       default = false;
       description = "Whether to open the TCP port specified in listenAddress in the firewall.";
+    };
+
+    extraGroups = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "dtv" ];
+      description = "Supplementary groups for the yosegi service (e.g. to read recording chapter files).";
     };
 
     settings = lib.mkOption {
@@ -94,8 +102,10 @@ in
           RestartSec = "5s";
 
           DynamicUser = true;
+          SupplementaryGroups = cfg.extraGroups;
           CacheDirectory = "yosegi";
           CacheDirectoryMode = "0750";
+          ReadOnlyPaths = map (d: "-${d}") recordingDirs;
 
           # Hardening
           CapabilityBoundingSet = "";
