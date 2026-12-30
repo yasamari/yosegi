@@ -71,6 +71,8 @@ max_shift_seconds = 180
 max_part_delta_seconds = 180
 window_seconds = 6
 min_cluster_comments = 2
+# Broadcast decode + human typing delay (seconds) after a chapter cut when aligning via .chapter.txt
+chapter_reaction_lag_seconds = 4.5
 enable_xcorr_fallback = true
 min_xcorr_score = 0.35
 clip_overlap_cm = true

@@ -175,12 +175,56 @@ func TestAlignChapterBasedWithZeroTargetComments(t *testing.T) {
 		ts, _ := c.TimestampMicros()
 		byText[c.Content] = float64(ts)/1e6 - float64(targetStart)
 	}
-	// A shift ~= (128.1 + 2.5) - 92.75 ~= +37.8s => A_REACT near 338s
-	if math.Abs(byText["A_REACT"]-338.0) > 3.0 {
-		t.Fatalf("expected A_REACT near 338s, got %.2f", byText["A_REACT"])
+	// A shift ~= (128.1 + 4.5) - 92.45 ~= +40.15s => A_REACT near 340s
+	if math.Abs(byText["A_REACT"]-340.0) > 3.0 {
+		t.Fatalf("expected A_REACT near 340s, got %.2f", byText["A_REACT"])
 	}
-	// B shift ~= (897.1 + 2.5) - 826.75 ~= +72.8s => B_REACT near 1073s
-	if math.Abs(byText["B_REACT"]-1073.0) > 3.0 {
-		t.Fatalf("expected B_REACT near 1073s, got %.2f", byText["B_REACT"])
+	// B shift ~= (897.1 + 4.5) - 826.45 ~= +75.15s => B_REACT near 1075s
+	if math.Abs(byText["B_REACT"]-1075.0) > 3.0 {
+		t.Fatalf("expected B_REACT near 1075s, got %.2f", byText["B_REACT"])
+	}
+}
+
+func TestAlignEarlyBPartDetection(t *testing.T) {
+	cfg := config.Default().Align
+	targetStart := int64(1773932400)
+	sourceStart := int64(1773842400)
+
+	// Regression test for episodes with an unusually early B-part (e.g. live episode at ~07:20 = 440s)
+	chap := &TargetChapter{
+		PartStarts:   []float64{16.2, 294.2, 508.2, 1495.2},
+		Song90Starts: []float64{134.2, 1405.2},
+	}
+	source := []jikkyo.Chat{
+		makeChat(sourceStart, 255.0, "A"),
+		makeChat(sourceStart, 260.0, "A"),
+		makeChat(sourceStart, 441.0, "B"),
+		makeChat(sourceStart, 700.0, "LIVE_SONG"),
+	}
+
+	aligned, rep := AlignCommentsWithOptions(nil, targetStart, source, sourceStart, 1800, cfg, Options{
+		TargetChapter: chap,
+	})
+	if rep.Method != "chapter" {
+		t.Fatalf("expected chapter method, got %s", rep.Method)
+	}
+	hasB := false
+	for _, p := range rep.MatchedPairs {
+		if p.Kind == AnchorB {
+			hasB = true
+		}
+	}
+	if !hasB {
+		t.Fatalf("expected early B anchor (441s) to be detected, got pairs=%+v", rep.MatchedPairs)
+	}
+	for _, c := range aligned {
+		if c.Content == "LIVE_SONG" {
+			ts, _ := c.TimestampMicros()
+			rel := float64(ts)/1e6 - float64(targetStart)
+			// B delta ~= (508.2 + 4.5) - 441.0 = +71.7s => 700 + 71.7 = 771.7s
+			if math.Abs(rel-771.7) > 3.0 {
+				t.Fatalf("expected LIVE_SONG near 771.7s, got %.2f", rel)
+			}
+		}
 	}
 }

@@ -88,14 +88,15 @@ type MergeConfig struct {
 }
 
 type AlignConfig struct {
-	Enabled             bool    `toml:"enabled"`
-	MaxShiftSeconds     int     `toml:"max_shift_seconds"`
-	MaxPartDeltaSeconds int     `toml:"max_part_delta_seconds"`
-	WindowSeconds       int     `toml:"window_seconds"`
-	MinClusterComments  int     `toml:"min_cluster_comments"`
-	EnableXCorrFallback bool    `toml:"enable_xcorr_fallback"`
-	MinXCorrScore       float64 `toml:"min_xcorr_score"`
-	ClipOverlapCM       bool    `toml:"clip_overlap_cm"`
+	Enabled                   bool    `toml:"enabled"`
+	MaxShiftSeconds           int     `toml:"max_shift_seconds"`
+	MaxPartDeltaSeconds       int     `toml:"max_part_delta_seconds"`
+	WindowSeconds             int     `toml:"window_seconds"`
+	MinClusterComments        int     `toml:"min_cluster_comments"`
+	ChapterReactionLagSeconds float64 `toml:"chapter_reaction_lag_seconds"`
+	EnableXCorrFallback       bool    `toml:"enable_xcorr_fallback"`
+	MinXCorrScore             float64 `toml:"min_xcorr_score"`
+	ClipOverlapCM             bool    `toml:"clip_overlap_cm"`
 }
 
 func Default() Config {
@@ -182,14 +183,15 @@ func Default() Config {
 			},
 		},
 		Align: AlignConfig{
-			Enabled:             true,
-			MaxShiftSeconds:     180,
-			MaxPartDeltaSeconds: 180,
-			WindowSeconds:       6,
-			MinClusterComments:  2,
-			EnableXCorrFallback: true,
-			MinXCorrScore:       0.35,
-			ClipOverlapCM:       true,
+			Enabled:                   true,
+			MaxShiftSeconds:           180,
+			MaxPartDeltaSeconds:       180,
+			WindowSeconds:             6,
+			MinClusterComments:        2,
+			ChapterReactionLagSeconds: 4.5,
+			EnableXCorrFallback:       true,
+			MinXCorrScore:             0.35,
+			ClipOverlapCM:             true,
 		},
 	}
 }

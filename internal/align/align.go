@@ -57,14 +57,14 @@ var anchorSpecs = []anchorSpec{
 	{
 		kind:     AnchorB,
 		pattern:  regexp.MustCompile(`^b(パート|パ)?$`),
-		minFrac:  0.25,
+		minFrac:  0.15,
 		maxFrac:  0.85,
 		priority: 6,
 	},
 	{
 		kind:     AnchorC,
 		pattern:  regexp.MustCompile(`^c(パート|パ)?$`),
-		minFrac:  0.65,
+		minFrac:  0.60,
 		maxFrac:  1.05,
 		priority: 5,
 	},
@@ -135,11 +135,11 @@ type Report struct {
 }
 
 const (
-	// People typically type "B" 1-5 seconds after B-part starts; switching segments 5s before
+	// People typically type "B" 2-6 seconds after B-part starts; switching segments 8s before
 	// the anchor ensures the opening seconds of B-part also receive B-part's shift.
-	segmentLeadInSec = 5.0
-	// Average human typing latency after a visual cut/chapter boundary when posting "A"/"B"/"OP"/"ED".
-	chapterReactionLagSec = 2.5
+	segmentLeadInSec = 8.0
+	// Default broadcast + human typing latency after a visual cut/chapter boundary when posting "A"/"B"/"OP"/"ED".
+	defaultChapterReactionLagSec = 4.5
 	// Minimum spacing between adjacent piecewise segments to avoid over-segmentation.
 	minSegmentSpacingSec = 60.0
 	// Target broadcasts with fewer comments than this may allow single-hit template anchors
@@ -314,7 +314,8 @@ func DetectAnchors(chats []jikkyo.Chat, startUnix, durationSec int64, cfg config
 }
 
 // bestSlidingCluster finds the window of width win containing the most timestamps,
-// breaking ties by tighter spread, and returns (median, count).
+// breaking ties by tighter spread, and returns the 30th-percentile onset timestamp and count.
+// Using the onset (rather than mean/median) resists right-skewed late posts after a scene cut.
 func bestSlidingCluster(sorted []float64, win float64) (float64, int) {
 	bestStart, bestEnd := 0, 0
 	bestCount := 0
@@ -335,11 +336,14 @@ func bestSlidingCluster(sorted []float64, win float64) (float64, int) {
 		}
 	}
 	cluster := sorted[bestStart:bestEnd]
-	mid := len(cluster) / 2
-	if len(cluster)%2 == 1 {
-		return cluster[mid], bestCount
+	if len(cluster) == 1 {
+		return cluster[0], bestCount
 	}
-	return (cluster[mid-1] + cluster[mid]) / 2.0, bestCount
+	pos := 0.30 * float64(len(cluster)-1)
+	lo := int(math.Floor(pos))
+	hi := int(math.Ceil(pos))
+	frac := pos - float64(lo)
+	return cluster[lo]*(1-frac) + cluster[hi]*frac, bestCount
 }
 
 func matchAnchors(
@@ -457,6 +461,10 @@ func matchChapterAnchors(chap *TargetChapter, sourceAnchors []DetectedAnchor, du
 	minCluster := max(cfg.MinClusterComments, 2)
 	maxShift := float64(cfg.MaxShiftSeconds)
 	maxPartDelta := float64(cfg.MaxPartDeltaSeconds)
+	reactionLag := cfg.ChapterReactionLagSeconds
+	if reactionLag <= 0 {
+		reactionLag = defaultChapterReactionLagSec
+	}
 
 	prioMap := make(map[AnchorKind]int, len(anchorSpecs))
 	specMap := make(map[AnchorKind]anchorSpec, len(anchorSpecs))
@@ -531,7 +539,7 @@ func matchChapterAnchors(chap *TargetChapter, sourceAnchors []DetectedAnchor, du
 				continue
 			}
 
-			expectedTargetComment := targetPart + chapterReactionLagSec
+			expectedTargetComment := targetPart + reactionLag
 			delta := expectedTargetComment - src.RelSec
 			if math.Abs(delta) > maxShift {
 				continue
@@ -568,7 +576,7 @@ func matchChapterAnchors(chap *TargetChapter, sourceAnchors []DetectedAnchor, du
 			if songStart < sp.minFrac*durationSec-30.0 || songStart > sp.maxFrac*durationSec+30.0 {
 				continue
 			}
-			expectedTargetComment := songStart + chapterReactionLagSec
+			expectedTargetComment := songStart + reactionLag
 			delta := expectedTargetComment - src.RelSec
 			if math.Abs(delta) > maxShift {
 				continue
