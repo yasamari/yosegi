@@ -1,0 +1,16 @@
+# Go build artifacts
+/yosegi
+*.test
+*.out
+coverage.txt
+
+# Local runtime / cache files
+/cache/
+*.db
+*.db-journal
+*.bolt
+config.local.toml
+
+# Nix build results
+result
+result-*

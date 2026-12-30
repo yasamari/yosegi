@@ -1,0 +1,70 @@
+# yosegi sample configuration
+# All fields are optional; defaults are shown below.
+
+[server]
+listen_address = "127.0.0.1:8080"
+read_timeout = "15s"
+write_timeout = "35s"
+enable_debug_endpoint = false
+log_level = "info" # debug, info, warn, error
+
+[upstream]
+base_url = "https://jikkyo.tsukumijima.net"
+user_agent = "yosegi/0.1 (+https://github.com/yasamari/yosegi)"
+request_timeout = "12s"
+max_concurrency = 3
+
+[syobocal]
+base_url = "https://cal.syoboi.jp"
+user_agent = "yosegi/0.1 (+https://github.com/yasamari/yosegi)"
+request_timeout = "6s"
+
+# Optional overrides for Jikkyo ID -> Syobocal ChID list
+# [syobocal.channel_map_overrides]
+# jk9 = [19]
+
+[cache]
+path = "./cache/yosegi.bolt"
+max_size_mb = 512
+ch_lookup_ttl = "24h"
+prog_lookup_recent_ttl = "30m"
+prog_lookup_archive_ttl = "168h"
+kakolog_recent_ttl = "10m"
+kakolog_archive_ttl = "720h"
+archive_age_threshold = "24h"
+
+[merge]
+enabled = true
+# Kept below KonomiTV's 30s timeout
+total_timeout = "22s"
+# "include_first_run" (default): same-cour broadcasts + original first-run broadcasts
+# "same_cour": only broadcasts within same_cour_window_days
+# "all": all broadcasts of the episode
+broadcast_scope = "include_first_run"
+same_cour_window_days = 14
+min_program_overlap_ratio = 0.5
+max_source_broadcasts = 4
+# 0 = unlimited; set positive integer to uniformly downsample added comments
+max_total_comments = 0
+# Paid channels excluded by default (different ad pacing / ad-free)
+exclude_channels = [
+  "jk191", # WOWOW PRIME
+  "jk192", # WOWOW LIVE
+  "jk193", # WOWOW CINEMA
+  "jk201", # BS10スターチャンネル
+  "jk236", # BSアニマックス
+  "jk252", # WOWOW PLUS
+  "jk333", # AT-X
+]
+# If non-empty, only merge from these channels
+include_channels = []
+
+[align]
+enabled = true
+max_shift_seconds = 180
+max_part_delta_seconds = 180
+window_seconds = 6
+min_cluster_comments = 2
+enable_xcorr_fallback = true
+min_xcorr_score = 0.35
+clip_overlap_cm = true
